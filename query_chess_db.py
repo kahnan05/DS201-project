@@ -17,8 +17,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--db",
         type=Path,
-        default=Path("chess_ratings.db"),
-        help="Path to SQLite database file (default: chess_ratings.db)",
+        default=Path("web/chess_ratings.db"),
+        help="Path to SQLite database file (default: web/chess_ratings.db)",
     )
     parser.add_argument(
         "--query",

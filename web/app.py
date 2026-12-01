@@ -55,15 +55,16 @@ else:
     types = [row[1] for row in lists if row[0] == year]
 default_idx = next((i for i, t in enumerate(types) if "stand" in str(t).lower()), 0)
 rating_type = st.sidebar.selectbox("Rating type", types, index=default_idx)
+SHOW_INACTIVE = st.sidebar.checkbox("View inactive players", key="show_inactive_players")
 if year == ALL_YEARS:
     st.sidebar.caption(
         "All years: each player is counted once, using their peak rating "
         "across every year."
     )
 
-# (year, rating type, title filter). The title filter is set further down,
-# once the sidebar Title Filter has been built; None means "All".
-LIST_KEY = (str(year), str(rating_type), None)
+# (year, rating type, title filter, inactive players). The title filter is set
+# further down, once the sidebar Title Filter has been built; None means "All".
+LIST_KEY = (str(year), str(rating_type), None, SHOW_INACTIVE)
 
 NO_TITLE = "No title"
 
@@ -85,6 +86,13 @@ def title_condition(selected, column: str = "title") -> str:
     if NO_TITLE in selected:
         parts.append(f"({column} IS NULL OR TRIM({column}) = '')")
     return "(" + " OR ".join(parts) + ")"
+
+
+def inactive_player_condition(include_inactive: bool) -> str:
+    """Return a SQL condition that excludes inactive players unless requested."""
+    if include_inactive:
+        return "1 = 1"
+    return "COALESCE(UPPER(TRIM(flag)), '') NOT IN ('I', 'WI')"
 
 
 def make_ratings_view(conn: sqlite3.Connection) -> None:
@@ -117,6 +125,7 @@ def make_ratings_view(conn: sqlite3.Connection) -> None:
         FROM {SOURCE_TABLE}
         WHERE {year_clause}CAST(rating_type AS TEXT) = '{_lit(LIST_KEY[1])}'
           AND {title_condition(LIST_KEY[2])}
+          AND {inactive_player_condition(LIST_KEY[3])}
         {group_clause}
     """)
 
@@ -655,8 +664,8 @@ if st.session_state.title_all:
 else:
     TITLE_FILTER = tuple(t for t in TITLE_OPTIONS if st.session_state[f"title_{t}"])
 
-# Include the filter in the cache key so results refresh when it changes
-LIST_KEY = (str(year), str(rating_type), TITLE_FILTER)
+# Include the filters in the cache key so results refresh when they change.
+LIST_KEY = (str(year), str(rating_type), TITLE_FILTER, SHOW_INACTIVE)
 
 map_df = run_query(MAP_METRICS[map_metric])
 map_values = dict(zip(map_df["fed"], map_df["value"]))
@@ -748,7 +757,9 @@ def search_players(text: str, rtype: str) -> pd.DataFrame:
     sql = f"""
         SELECT player_id, name, federation, MAX(year) AS last_year
         FROM {SOURCE_TABLE}
-        WHERE CAST(rating_type AS TEXT) = ? AND {where}
+        WHERE CAST(rating_type AS TEXT) = ?
+          AND {inactive_player_condition(SHOW_INACTIVE)}
+          AND {where}
         GROUP BY player_id
         ORDER BY last_year DESC, name
         LIMIT 25
@@ -764,6 +775,7 @@ def rating_history(player_id, rtype: str, title_filter) -> pd.DataFrame:
         WHERE player_id = ? AND CAST(rating_type AS TEXT) = ?
           AND CAST(rating AS INTEGER) > 0
           AND {title_condition(title_filter)}
+          AND {inactive_player_condition(SHOW_INACTIVE)}
         GROUP BY year
         ORDER BY year
     """
@@ -831,7 +843,9 @@ else:
 
 
 @st.cache_data
-def country_rating_history(fide_code: str, rtype: str, title_filter) -> pd.DataFrame:
+def country_rating_history(
+    fide_code: str, rtype: str, title_filter, include_inactive: bool
+) -> pd.DataFrame:
     """Get the average rating for one federation in each year."""
     sql = f"""
         SELECT CAST(year AS INTEGER) AS year,
@@ -842,6 +856,7 @@ def country_rating_history(fide_code: str, rtype: str, title_filter) -> pd.DataF
           AND CAST(rating_type AS TEXT) = ?
           AND CAST(rating AS INTEGER) > 0
           AND {title_condition(title_filter)}
+          AND {inactive_player_condition(include_inactive)}
         GROUP BY year
         ORDER BY year
     """
@@ -851,7 +866,9 @@ def country_rating_history(fide_code: str, rtype: str, title_filter) -> pd.DataF
 st.divider()
 st.header("Country average rating history")
 
-country_hist = country_rating_history(fide_code, str(rating_type), TITLE_FILTER)
+country_hist = country_rating_history(
+    fide_code, str(rating_type), TITLE_FILTER, SHOW_INACTIVE
+)
 
 if country_hist.empty:
     st.info("No rating history found for this country, rating type and title selection.")

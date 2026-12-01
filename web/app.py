@@ -719,7 +719,9 @@ else:
     if not titles.empty:
         st.plotly_chart(
             px.bar(titles, x="title", y="players", color="Sex",
-                   barmode="group", title="Titled players by sex"),
+                   barmode="group", title="Titled players by sex",
+                   color_discrete_map={"F": "#EFA6F5", "M": "#2453EE"},
+                   category_orders={"Sex": ["F", "M"]}),
             key="chart_titles",
         )
 

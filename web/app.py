@@ -1211,7 +1211,7 @@ st.markdown("""
 - Filter: This function allows you to filter the data by many different options such as:
     - Rating year
     - Rating type (Standard, Rapid, Blitz)
-    - Whether or not to include inactive players
+    - Whether or not to include inactive or retired players
     - What the choropleth map shows (Mean rating, Median rating, Top rating, Percent male, Number of players)
     - Any titles that should be included in the analysis
 """)

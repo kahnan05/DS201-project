@@ -270,6 +270,35 @@ def run_query(sql: str, params: tuple = ()) -> pd.DataFrame:
     return _run_cached(sql, params, LIST_KEY)
 
 
+@st.cache_data
+def _run_raw(sql: str, params: tuple = ()) -> pd.DataFrame:
+    """Query the real table directly (the 'ratings' view only holds one year)."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        return pd.read_sql_query(sql, conn, params=params)
+    finally:
+        conn.close()
+
+
+@st.cache_data
+def country_player_count_history(
+    fide_code: str, rtype: str, title_filter, include_inactive: bool
+) -> pd.DataFrame:
+    """Get the distinct player count for one federation in each year."""
+    sql = f"""
+        SELECT CAST(year AS INTEGER) AS year,
+               COUNT(DISTINCT player_id) AS number_of_players
+        FROM {SOURCE_TABLE}
+        WHERE federation = ?
+          AND CAST(rating_type AS TEXT) = ?
+          AND {title_condition(title_filter)}
+          AND {inactive_player_condition(include_inactive)}
+        GROUP BY year
+        ORDER BY year
+    """
+    return _run_raw(sql, (fide_code, rtype))
+
+
 def country_query(template: str, feds: list[str], extra_filter: str = "") -> pd.DataFrame:
     placeholders = ",".join("?" for _ in feds)
     sql = template.replace("FED_FILTER", f"Fed IN ({placeholders})")
@@ -734,6 +763,21 @@ else:
         "n/a" if pd.isna(summary["avg_rating"]) else int(summary["avg_rating"]),
     )
 
+    player_count_history = country_player_count_history(
+        fide_code, str(rating_type), TITLE_FILTER, SHOW_INACTIVE
+    )
+    if not player_count_history.empty:
+        fig = px.line(
+            player_count_history,
+            x="year",
+            y="number_of_players",
+            markers=True,
+            title=f"{countries[fide_code]['name']}: Number of Players Over Time",
+        )
+        fig.update_xaxes(title="Year")
+        fig.update_yaxes(title="Number of Players")
+        st.plotly_chart(fig, key="country_player_count_history")
+
     titles = country_query(COUNTRY_TITLES, feds)
     if not titles.empty:
         st.plotly_chart(
@@ -763,16 +807,6 @@ else:
 # ---------------------------------------------------------------------------
 
 HISTORY_START, HISTORY_END = 2016, 2026  # fixed x-axis range for the charts
-
-
-@st.cache_data
-def _run_raw(sql: str, params: tuple = ()) -> pd.DataFrame:
-    """Query the real table directly (the 'ratings' view only holds one year)."""
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        return pd.read_sql_query(sql, conn, params=params)
-    finally:
-        conn.close()
 
 
 def search_players(text: str, rtype: str) -> pd.DataFrame:

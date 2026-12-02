@@ -1,7 +1,7 @@
 # Chess Titled Players
 
-**Authors:** Addison Kahn and Jesse Lapides  
-**Date:** 2026  
+**Authors:** Addison Kahn and Jesse Lapides
+**Date:** 2026
 **Course:** Data Science 201
 
 ## Overview
@@ -13,7 +13,6 @@ This project analyzes historical chess rating data from the International Chess 
 We collected monthly FIDE rating data and selected November of each year to maintain consistency across our comparisons. Using this data, we examine trends in player ratings, rankings, participation, and other competitive statistics across three time controls: blitz, rapid, and standard chess.
 
 The project also includes an interactive web application that allows users to explore the data through visualizations, filters, and comparisons across different years, player demographics, and time controls. Our goal is to make historical chess rating trends more accessible and provide a data-driven perspective on how competitive chess has evolved over time.
-
 
 ## Features
 
@@ -64,4 +63,3 @@ The data was originally in .txt format so we had to change the files into .csv t
 We then removed any rows without a title and without a birth year. Finally, we combined all of the clean data into one final database.
 
 Finalized dataset can be found at: `/DS201-project/web/chess_ratings.db`
-

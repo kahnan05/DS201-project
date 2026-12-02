@@ -9,7 +9,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-st.set_page_config(page_title="Chess Title Players", layout="wide")
+st.set_page_config(page_title="Chess Titled Players", layout="wide")
 
 # ---------------------------------------------------------------------------
 # PATHS / DATABASE SETUP

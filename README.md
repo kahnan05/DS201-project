@@ -21,7 +21,7 @@ The project also includes an interactive web application that allows users to ex
 - Bar graph of titled men vs. women per country.
 - Lists of top 10 players per country both in overall and women's.
 - Line graph of the average rating of a country over time.
-- Yearly scatterplots comparing each country's average men's and women's top 10 ratings, with a separate panel for each year when all years are selected.
+- Yearly scatterplot comparing each country's average men's and women's top 10 ratings; select a specific year to display it.
 
 ## Repository Structure
 

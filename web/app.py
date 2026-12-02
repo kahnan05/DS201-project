@@ -785,10 +785,7 @@ st.plotly_chart(
 
 st.header("Men's vs. women's average top 10 ratings by country")
 if year == ALL_YEARS:
-    st.caption(
-        "Each panel shows a year separately. Each point is a federation; "
-        "the top 10 rated men and women are averaged independently for that year."
-    )
+    st.info("Select a specific year in the sidebar to view this scatterplot.")
 else:
     st.caption(
         f"Each point is a federation. The top 10 rated men and women are "
@@ -797,9 +794,9 @@ else:
 top10_comparison = top10_rating_comparison(
     str(rating_type), year, TITLE_FILTER, SHOW_INACTIVE
 )
-if top10_comparison.empty:
+if top10_comparison.empty and year != ALL_YEARS:
     st.info("No countries have rated players in both categories for these filters.")
-else:
+elif not top10_comparison.empty:
     top10_comparison["country"] = top10_comparison["fed"].map(
         lambda fed: countries.get(fed, {}).get("name", fed)
     )
@@ -820,6 +817,19 @@ else:
         )
         x_values = year_data["men_avg"].tolist()
         y_values = year_data["women_avg"].tolist()
+        reference_min = max(min(x_values), min(y_values))
+        reference_max = min(max(x_values), max(y_values))
+        if reference_min < reference_max:
+            fig.add_trace(
+                go.Scatter(
+                    x=[reference_min, reference_max],
+                    y=[reference_min, reference_max],
+                    mode="lines",
+                    name="Expected relationship (y = x)",
+                    line=dict(color="#888888", dash="dot"),
+                    hoverinfo="skip",
+                )
+            )
         x_mean = sum(x_values) / len(x_values)
         y_mean = sum(y_values) / len(y_values)
         x_variation = sum((value - x_mean) ** 2 for value in x_values)
@@ -850,17 +860,10 @@ else:
             fig, key=f"top10_gender_rating_comparison_{year_value}"
         )
 
-    year_groups = list(top10_comparison.groupby("year", sort=True))
-    if year == ALL_YEARS:
-        for start in range(0, len(year_groups), 3):
-            chart_columns = st.columns(3)
-            for column, (year_value, year_data) in zip(
-                chart_columns, year_groups[start : start + 3]
-            ):
-                with column:
-                    show_year_scatter(year_value, year_data)
-    else:
-        show_year_scatter(year_groups[0][0], year_groups[0][1])
+    if year != ALL_YEARS:
+        show_year_scatter(
+            top10_comparison.iloc[0]["year"], top10_comparison
+        )
 
 st.selectbox(
     "Or pick from a list",

@@ -1169,3 +1169,51 @@ else:
     fig.update_yaxes(title="Median overall rank (1 = best)", autorange="reversed")
 
     st.plotly_chart(fig, key="women_top10_rank_history")
+
+
+    st.header("Project Information!")
+st.markdown("Created by Jesse Lapides and Addison Kahn")
+st.subheader("Problem Question:")
+st.markdown("""
+- Chess has been seperated by gender for a long time. How has this affected the ratings of men and women in chess?
+- How do chess ratings vary across different countries and federations, and what factors contribute to these variations?
+""")
+st.subheader("Data Sources:")
+st.markdown("""
+- Source: 
+    - [FIDE Database](https://ratings.fide.com/download_lists.phtml)
+- Key Characteristics:
+    - Player ID
+    - Name
+    - Federation
+    - Rating Type (Standard, Rapid, Blitz)
+    - Rating
+    - Year
+    - Title (GM, IM, FM, CM, etc.)
+    - Sex (M/F)
+- Limitations:
+    - The data was extremely large and we had to make the decision to only look at the month of November for each year from 2016 to 2026.
+    - The data also included inactive or retired players which we had to filter out to get an accurate representation of current players.
+    - The data was also initially in a .txt format which we then had to convert to a .csv format to be able to use it in our project.
+- Ethical Considerations:
+    - All of this data was publicly available and does not use any private information about any specific player.
+    - By creating your own account FIDE, you agree to the terms of service which allows FIDE to collect this data.
+""")
+st.subheader("Analysis and Modeling:")
+st.markdown("We decided to use multiple different visualizations to analyze the data. We used a choropleth map, a scatter plot, a line chart, and a bar chart to visualize the data. We also included a table, search, and filter functions.")
+st.markdown("""
+- Choropleth Map: This map shows the average rating of players in each country. The darker the color, the higher the average rating. The map also allows you to click on a country to see more information about that country.
+- Scatter Plot: This chart shows the average top 10 ratings of men vs women in each country. The x-axis shows the average top 10 ratings of men and the y-axis shows the average top 10 ratings of women. 
+- Line Chart: This chart shows the average rating of players in a specific country over time.
+- Bar Chart: This chart shows the number of titled players in a specific country by sex.
+- Table: This table shows the top 10 players in a specific country by rating. It also show the top 10 female players in a specific country by rating and their placement in the overall rankings for the country.
+- Search: This function allows you to search for a specific player by name. 
+- Filter: This function allows you to filter the data by many different options such as:
+    - Rating year
+    - Rating type (Standard, Rapid, Blitz)
+    - Whether or not to include inactive players
+    - What the choropleth map shows (Mean rating, Median rating, Top rating, Percent male, Number of players)
+    - Any titles that should be included in the analysis
+""")
+st.subheader("Results and Key Insights:")
+st.markdown("")

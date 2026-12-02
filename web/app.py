@@ -164,7 +164,26 @@ COUNTRY_TOP = """
     WHERE FED_FILTER
       AND CAST(NOV22 AS INTEGER) > 0
       EXTRA_FILTER
-    ORDER BY rating DESC
+    ORDER BY rating DESC, Name, "ID Number"
+    LIMIT 10
+"""
+
+COUNTRY_TOP_WOMEN = """
+    WITH ranked AS (
+        SELECT Name, Sex, TRIM(Tit) AS Tit,
+               CAST(NOV22 AS INTEGER) AS rating,
+               2026 - CAST("B-day" AS INTEGER) AS age,
+               ROW_NUMBER() OVER (
+                   ORDER BY CAST(NOV22 AS INTEGER) DESC, Name, "ID Number"
+               ) AS placement
+        FROM ratings
+        WHERE FED_FILTER
+          AND CAST(NOV22 AS INTEGER) > 0
+    )
+    SELECT Name, Sex, Tit, rating, age, placement
+    FROM ranked
+    WHERE Sex = 'F'
+    ORDER BY placement
     LIMIT 10
 """
 
@@ -735,7 +754,7 @@ else:
     with right:
         st.markdown("**Top 10 women**")
         st.dataframe(
-            country_query(COUNTRY_TOP, feds, extra_filter="AND Sex = 'F'"),
+            country_query(COUNTRY_TOP_WOMEN, feds),
             hide_index=True,
         )
 
@@ -868,6 +887,62 @@ def country_rating_history(
     return _run_raw(sql, (fide_code, rtype))
 
 
+@st.cache_data
+def women_top10_rank_history(
+    fide_code: str, rtype: str, title_filter, include_inactive: bool
+) -> pd.DataFrame:
+    """Get the median overall rank of the top 10 women in each year's list."""
+    sql = f"""
+        WITH ranked_players AS (
+            SELECT CAST(year AS INTEGER) AS year,
+                   player_id,
+                   sex,
+                   CAST(rating AS INTEGER) AS rating,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY year
+                       ORDER BY CAST(rating AS INTEGER) DESC, name, player_id
+                   ) AS overall_rank
+            FROM {SOURCE_TABLE}
+            WHERE federation = ?
+              AND CAST(rating_type AS TEXT) = ?
+              AND CAST(rating AS INTEGER) > 0
+              AND {title_condition(title_filter)}
+              AND {inactive_player_condition(include_inactive)}
+        ),
+        ranked_women AS (
+            SELECT year,
+                   overall_rank,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY year ORDER BY overall_rank
+                   ) AS women_rank
+            FROM ranked_players
+            WHERE sex = 'F'
+        ),
+        top_women AS (
+            SELECT year, overall_rank
+            FROM ranked_women
+            WHERE women_rank <= 10
+        ),
+        median_candidates AS (
+            SELECT year,
+                   overall_rank,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY year ORDER BY overall_rank
+                   ) AS median_position,
+                   COUNT(*) OVER (PARTITION BY year) AS women_count
+            FROM top_women
+        )
+        SELECT year,
+               AVG(overall_rank) AS median_overall_rank,
+               MAX(women_count) AS women_in_top_10
+        FROM median_candidates
+        WHERE median_position IN ((women_count + 1) / 2, (women_count + 2) / 2)
+        GROUP BY year
+        ORDER BY year
+    """
+    return _run_raw(sql, (fide_code, rtype))
+
+
 st.divider()
 st.header("Country average rating history")
 
@@ -896,3 +971,35 @@ else:
     fig.update_yaxes(title="Average Rating")
 
     st.plotly_chart(fig, key="country_history")
+
+st.divider()
+st.header("Women's top 10 median overall rank history")
+
+women_rank_hist = women_top10_rank_history(
+    fide_code, str(rating_type), TITLE_FILTER, SHOW_INACTIVE
+)
+
+if women_rank_hist.empty:
+    st.info("No women's rating history found for this country and rating type.")
+else:
+    fig = px.line(
+        women_rank_hist,
+        x="year",
+        y="median_overall_rank",
+        markers=True,
+        title=(
+            f"{countries[fide_code]['name']}: Women's Top 10 Median "
+            f"Overall {rating_type} Rank Over Time"
+        ),
+        hover_data=["women_in_top_10"],
+    )
+
+    fig.update_xaxes(
+        range=[HISTORY_START - 0.5, HISTORY_END + 0.5],
+        dtick=1,
+        tickformat="d",
+        title="Year",
+    )
+    fig.update_yaxes(title="Median overall rank (1 = best)", autorange="reversed")
+
+    st.plotly_chart(fig, key="women_top10_rank_history")

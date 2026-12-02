@@ -47,8 +47,9 @@ DS201-project/
 │
 │
 ├── README.md                 # Project documentation
+```
 
-## Data
+## Overview
 
 ### Data Sources
 

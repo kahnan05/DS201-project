@@ -45,6 +45,7 @@ DS201-project/
 │   └── app.py                                             # Interactive web application python file
 │   └── chess_ratings.db                                   # Completed database containing all data.
 │   └── geoBoundaries-GBR-ADM1_simplified.geojson          # Geo file to ensure all of Great Britain is seperated into individual countries.
+│   └── test_app.py                                        # Separate web app used to test functions and models.
 │
 │
 ├── README.md                 # Project documentation

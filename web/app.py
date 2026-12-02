@@ -658,7 +658,7 @@ def handle_map_click():
 # PAGE
 # ---------------------------------------------------------------------------
 
-st.title("Chess Title Players")
+st.title("Chess Titled Players")
 
 # Sidebar selector that only affects the heat map
 map_metric = st.sidebar.selectbox("Map shows", list(MAP_METRICS))

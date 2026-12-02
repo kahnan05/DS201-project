@@ -300,9 +300,14 @@ def country_player_count_history(
 
 
 def top10_rating_comparison(
-    rtype: str, title_filter, include_inactive: bool
+    rtype: str, selected_year, title_filter, include_inactive: bool
 ) -> pd.DataFrame:
-    """Get each federation's average yearly top-10 rating by sex across all years."""
+    """Get each federation's yearly top-10 average rating by sex."""
+    year_filter = ""
+    params = (rtype,)
+    if selected_year != ALL_YEARS:
+        year_filter = "AND CAST(year AS INTEGER) = ?"
+        params = (rtype, int(selected_year))
     sql = f"""
         WITH ranked_players AS (
             SELECT TRIM(federation) AS fed,
@@ -319,6 +324,7 @@ def top10_rating_comparison(
               AND sex IN ('M', 'F')
               AND federation IS NOT NULL
               AND TRIM(federation) <> ''
+              {year_filter}
               AND {title_condition(title_filter)}
               AND {inactive_player_condition(include_inactive)}
         ),
@@ -332,16 +338,15 @@ def top10_rating_comparison(
             FROM ranked_players
             GROUP BY fed, year
         )
-        SELECT fed,
-               ROUND(AVG(men_avg), 1) AS men_avg,
-               ROUND(AVG(women_avg), 1) AS women_avg,
-               COUNT(men_avg) AS men_years,
-               COUNT(women_avg) AS women_years
+        SELECT year,
+               fed,
+               ROUND(men_avg, 1) AS men_avg,
+               ROUND(women_avg, 1) AS women_avg
         FROM yearly_top10
-        GROUP BY fed
-        HAVING COUNT(men_avg) > 0 AND COUNT(women_avg) > 0
+        WHERE men_avg IS NOT NULL AND women_avg IS NOT NULL
+        ORDER BY year, fed
     """
-    return _run_raw(sql, (rtype,))
+    return _run_raw(sql, params)
 
 
 def country_query(template: str, feds: list[str], extra_filter: str = "") -> pd.DataFrame:
@@ -779,14 +784,18 @@ st.plotly_chart(
 )
 
 st.header("Men's vs. women's average top 10 ratings by country")
-st.caption(
-    "Each point is a federation. For each year, the top 10 ratings for men "
-    "and women are averaged separately; the chart then averages those yearly "
-    "averages across all available years. Countries with fewer than 10 rated "
-    "women in a year use the available players."
-)
+if year == ALL_YEARS:
+    st.caption(
+        "Each panel shows a year separately. Each point is a federation; "
+        "the top 10 rated men and women are averaged independently for that year."
+    )
+else:
+    st.caption(
+        f"Each point is a federation. The top 10 rated men and women are "
+        f"averaged independently for {year}."
+    )
 top10_comparison = top10_rating_comparison(
-    str(rating_type), TITLE_FILTER, SHOW_INACTIVE
+    str(rating_type), year, TITLE_FILTER, SHOW_INACTIVE
 )
 if top10_comparison.empty:
     st.info("No countries have rated players in both categories for these filters.")
@@ -794,28 +803,64 @@ else:
     top10_comparison["country"] = top10_comparison["fed"].map(
         lambda fed: countries.get(fed, {}).get("name", fed)
     )
-    fig = px.scatter(
-        top10_comparison,
-        x="men_avg",
-        y="women_avg",
-        hover_name="country",
-        hover_data={
-            "fed": True,
-            "men_years": True,
-            "women_years": True,
-            "men_avg": ":.1f",
-            "women_avg": ":.1f",
-        },
-        title=f"{rating_type}: Average top 10 ratings across all years",
-        labels={
-            "men_avg": "Average men's top 10 rating",
-            "women_avg": "Average women's top 10 rating",
-            "fed": "Federation",
-            "men_years": "Years with men's ratings",
-            "women_years": "Years with women's ratings",
-        },
-    )
-    st.plotly_chart(fig, key="top10_gender_rating_comparison")
+
+    def show_year_scatter(year_value, year_data: pd.DataFrame) -> None:
+        fig = px.scatter(
+            year_data,
+            x="men_avg",
+            y="women_avg",
+            hover_name="country",
+            hover_data={"fed": True, "men_avg": ":.1f", "women_avg": ":.1f"},
+            title=f"{rating_type} {year_value}",
+            labels={
+                "men_avg": "Average men's top 10 rating",
+                "women_avg": "Average women's top 10 rating",
+                "fed": "Federation",
+            },
+        )
+        x_values = year_data["men_avg"].tolist()
+        y_values = year_data["women_avg"].tolist()
+        x_mean = sum(x_values) / len(x_values)
+        y_mean = sum(y_values) / len(y_values)
+        x_variation = sum((value - x_mean) ** 2 for value in x_values)
+        if len(x_values) >= 2 and x_variation > 0:
+            slope = sum(
+                (x - x_mean) * (y - y_mean)
+                for x, y in zip(x_values, y_values)
+            ) / x_variation
+            intercept = y_mean - slope * x_mean
+            line_x = [min(x_values), max(x_values)]
+            line_y = [slope * x + intercept for x in line_x]
+            fig.add_trace(
+                go.Scatter(
+                    x=line_x,
+                    y=line_y,
+                    mode="lines",
+                    name=f"Slope: {slope:.3f}, intercept: {intercept:.1f}",
+                    line=dict(color="#333333", dash="dash"),
+                    hoverinfo="skip",
+                )
+            )
+        else:
+            st.info(
+                f"A best-fit line for {year_value} requires at least two "
+                "countries with different men's averages."
+            )
+        st.plotly_chart(
+            fig, key=f"top10_gender_rating_comparison_{year_value}"
+        )
+
+    year_groups = list(top10_comparison.groupby("year", sort=True))
+    if year == ALL_YEARS:
+        for start in range(0, len(year_groups), 3):
+            chart_columns = st.columns(3)
+            for column, (year_value, year_data) in zip(
+                chart_columns, year_groups[start : start + 3]
+            ):
+                with column:
+                    show_year_scatter(year_value, year_data)
+    else:
+        show_year_scatter(year_groups[0][0], year_groups[0][1])
 
 st.selectbox(
     "Or pick from a list",

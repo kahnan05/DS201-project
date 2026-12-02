@@ -287,7 +287,12 @@ def country_player_count_history(
     """Get the distinct player count for one federation in each year."""
     sql = f"""
         SELECT CAST(year AS INTEGER) AS year,
-               COUNT(DISTINCT player_id) AS number_of_players
+               COUNT(DISTINCT player_id) AS number_of_players,
+               ROUND(
+                   100.0 * COUNT(DISTINCT CASE WHEN sex = 'M' THEN player_id END)
+                   / COUNT(DISTINCT player_id),
+                   1
+               ) AS percent_male
         FROM {SOURCE_TABLE}
         WHERE federation = ?
           AND CAST(rating_type AS TEXT) = ?
@@ -910,6 +915,17 @@ else:
         fig.update_yaxes(title="Number of Players")
         st.plotly_chart(fig, key="country_player_count_history")
 
+        fig = px.line(
+            player_count_history,
+            x="year",
+            y="percent_male",
+            markers=True,
+            title=f"{countries[fide_code]['name']}: Percent Male Over Time",
+        )
+        fig.update_xaxes(title="Year")
+        fig.update_yaxes(title="Percent Male", range=[0, 100], ticksuffix="%")
+        st.plotly_chart(fig, key="country_percent_male_history")
+
     titles = country_query(COUNTRY_TITLES, feds)
     if not titles.empty:
         st.plotly_chart(
@@ -1217,10 +1233,13 @@ st.markdown("""
 """)
 st.subheader("Results and Key Insights:")
 st.markdown("""
+- Most titled players in federations with significant data are men. Some countries with very few players have a higher percentage of women, but this is not statistically significant.
 - While analyzing our data, we noticed just how important it was to remove inactive or retired players from our data. If we included inactive players, the number of players overtime becomes a monotonous graph because players are not removed from the database when they retire or become inactive. This is why we included the option to filter out inactive players in our analysis. This would obscure the effects of Covid19 for example.
 - One key result we noticed was just how much higher the average ratings of men are compared to women. For example, in the US for all of the years and rating types we looked at, the highest rated woman was always rated lower than at least 50 men.
 - Another key result we noticed was how much the Covid-19 pandemic affected the ratings. The ratings of players were really changed in the rapid and blitz time controls likely because of being able to play those online on Chess.com or any other platform. The ratings of players in the standard time control were not affected as much because that time control was not able to be played online.
-- In our scatter plot graph, we have the line y = x set as the expected relationship between men's and women's ratings but in every year and rating type, almost all countries fall below that line.
+- In our scatter plot graph, we have the line y = x set as the expected relationship between men's and women's ratings. In every year and rating type, almost all countries fall below that line. 
 - One outlier we noticed was that China had a markedly closer average top 10 rating between men and women than other countries that have a statistically significant amount of data. 
+- Every major country shows a nearly static percentage of male vs female players over the years.
+We can conclude that the gender gap in the chess community is a legitimate phenomenon, and it has not been closing over the ten years of data we analyzed.
 """)
 

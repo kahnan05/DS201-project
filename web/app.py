@@ -721,7 +721,10 @@ else:
             px.bar(titles, x="title", y="players", color="Sex",
                    barmode="group", title="Titled players by sex",
                    color_discrete_map={"F": "#EFA6F5", "M": "#2453EE"},
-                   category_orders={"Sex": ["F", "M"]}),
+                   category_orders={
+                       "Sex": ["F", "M"],
+                       "title": ["CM", "FM", "IM", "GM", "WCM", "WFM", "WIM", "WGM"],
+                   }),
             key="chart_titles",
         )
 

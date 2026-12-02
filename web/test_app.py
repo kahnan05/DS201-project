@@ -9,7 +9,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-st.set_page_config(page_title="Chess Title Players", layout="wide")
+st.set_page_config(page_title="Chess Titled Players", layout="wide")
 
 # ---------------------------------------------------------------------------
 # PATHS / DATABASE SETUP
@@ -45,12 +45,28 @@ if not lists:
     st.stop()
 
 # Sidebar: choose which rating list to analyse
+ALL_YEARS = "All years"
 years = list(dict.fromkeys(row[0] for row in lists))
-year = st.sidebar.selectbox("Rating list year", years)
-types = [row[1] for row in lists if row[0] == year]
+# index=1 keeps the newest year as the default (index 0 is "All years")
+year = st.sidebar.selectbox("Rating list year", [ALL_YEARS] + years, index=1)
+if year == ALL_YEARS:
+    types = list(dict.fromkeys(row[1] for row in lists))
+else:
+    types = [row[1] for row in lists if row[0] == year]
 default_idx = next((i for i, t in enumerate(types) if "stand" in str(t).lower()), 0)
 rating_type = st.sidebar.selectbox("Rating type", types, index=default_idx)
-LIST_KEY = (str(year), str(rating_type))  # keeps Streamlit's cache correct per list
+SHOW_INACTIVE = st.sidebar.checkbox("View inactive players", key="show_inactive_players")
+if year == ALL_YEARS:
+    st.sidebar.caption(
+        "All years: each player is counted once, using their peak rating "
+        "across every year."
+    )
+
+# (year, rating type, title filter, inactive players). The title filter is set
+# further down, once the sidebar Title Filter has been built; None means "All".
+LIST_KEY = (str(year), str(rating_type), None, SHOW_INACTIVE)
+
+NO_TITLE = "No title"
 
 
 def _lit(value) -> str:
@@ -58,8 +74,39 @@ def _lit(value) -> str:
     return str(value).replace("'", "''")
 
 
+def title_condition(selected, column: str = "title") -> str:
+    """SQL condition for the Title Filter. selected=None means All (no filtering)."""
+    if selected is None:
+        return "1 = 1"
+    parts = []
+    named = [t for t in selected if t != NO_TITLE]
+    if named:
+        quoted = ", ".join(f"'{_lit(t)}'" for t in named)
+        parts.append(f"TRIM({column}) IN ({quoted})")
+    if NO_TITLE in selected:
+        parts.append(f"({column} IS NULL OR TRIM({column}) = '')")
+    return "(" + " OR ".join(parts) + ")"
+
+
+def inactive_player_condition(include_inactive: bool) -> str:
+    """Return a SQL condition that excludes inactive players unless requested."""
+    if include_inactive:
+        return "1 = 1"
+    return "COALESCE(UPPER(TRIM(flag)), '') NOT IN ('I', 'WI')"
+
+
 def make_ratings_view(conn: sqlite3.Connection) -> None:
-    """Create a temp view called 'ratings' using the column names the queries expect."""
+    """Create a temp view called 'ratings' using the column names the queries expect.
+
+    One year selected: that year's list as-is.
+    All years: one row per player. SQLite takes the other columns (federation,
+    title, age...) from the row holding the player's peak rating, so every
+    count, mean and top-10 table counts each player once.
+    """
+    all_years = LIST_KEY[0] == ALL_YEARS
+    rating_expr = "MAX(CAST(rating AS INTEGER))" if all_years else "rating"
+    year_clause = "" if all_years else f"CAST(year AS TEXT) = '{_lit(LIST_KEY[0])}' AND "
+    group_clause = "GROUP BY player_id" if all_years else ""
     conn.execute(f"""
         CREATE TEMP VIEW ratings AS
         SELECT player_id    AS "ID Number",
@@ -70,14 +117,16 @@ def make_ratings_view(conn: sqlite3.Connection) -> None:
                women_title  AS WTit,
                other_title  AS OTit,
                foa          AS FOA,
-               rating       AS NOV22,
+               {rating_expr} AS NOV22,
                games        AS Gms,
                k_factor     AS K,
                birthday     AS "B-day",
                flag         AS Flag
         FROM {SOURCE_TABLE}
-        WHERE CAST(year AS TEXT) = '{_lit(LIST_KEY[0])}'
-          AND CAST(rating_type AS TEXT) = '{_lit(LIST_KEY[1])}'
+        WHERE {year_clause}CAST(rating_type AS TEXT) = '{_lit(LIST_KEY[1])}'
+          AND {title_condition(LIST_KEY[2])}
+          AND {inactive_player_condition(LIST_KEY[3])}
+        {group_clause}
     """)
 
 
@@ -115,9 +164,96 @@ COUNTRY_TOP = """
     WHERE FED_FILTER
       AND CAST(NOV22 AS INTEGER) > 0
       EXTRA_FILTER
-    ORDER BY rating DESC
+    ORDER BY rating DESC, Name, "ID Number"
     LIMIT 10
 """
+
+COUNTRY_TOP_WOMEN = """
+    WITH ranked AS (
+        SELECT Name, Sex, TRIM(Tit) AS Tit,
+               CAST(NOV22 AS INTEGER) AS rating,
+               2026 - CAST("B-day" AS INTEGER) AS age,
+               ROW_NUMBER() OVER (
+                   ORDER BY CAST(NOV22 AS INTEGER) DESC, Name, "ID Number"
+               ) AS placement
+        FROM ratings
+        WHERE FED_FILTER
+          AND CAST(NOV22 AS INTEGER) > 0
+    )
+    SELECT Name, Sex, Tit, rating, age, placement
+    FROM ranked
+    WHERE Sex = 'F'
+    ORDER BY placement
+    LIMIT 10
+"""
+
+# Map queries: one row per federation, columns "fed" and "value".
+# No FED_FILTER here, they cover every country at once.
+MAP_METRICS = {
+    "Mean rating": """
+        SELECT TRIM(Fed) AS fed,
+               ROUND(AVG(CAST(NOV22 AS INTEGER)), 0) AS value
+        FROM ratings
+        WHERE CAST(NOV22 AS INTEGER) > 0
+        GROUP BY TRIM(Fed)
+    """,
+    "Median rating": """
+        WITH ranked AS (
+            SELECT TRIM(Fed) AS fed,
+                   CAST(NOV22 AS INTEGER) AS rating,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY TRIM(Fed)
+                       ORDER BY CAST(NOV22 AS INTEGER)
+                   ) AS rn,
+                   COUNT(*) OVER (PARTITION BY TRIM(Fed)) AS n
+            FROM ratings
+            WHERE CAST(NOV22 AS INTEGER) > 0
+        )
+        SELECT fed, AVG(rating) AS value
+        FROM ranked
+        WHERE rn IN ((n + 1) / 2, (n + 2) / 2)
+        GROUP BY fed
+    """,
+    "Top rating": """
+        SELECT TRIM(Fed) AS fed,
+               MAX(CAST(NOV22 AS INTEGER)) AS value
+        FROM ratings
+        WHERE CAST(NOV22 AS INTEGER) > 0
+        GROUP BY TRIM(Fed)
+    """,
+    "Percent male": """
+        SELECT TRIM(Fed) AS fed,
+               ROUND(100.0 * SUM(CASE WHEN Sex = 'M' THEN 1 ELSE 0 END)
+                     / COUNT(*), 1) AS value
+        FROM ratings
+        GROUP BY TRIM(Fed)
+    """,
+    "Number of players": """
+        SELECT TRIM(Fed) AS fed, COUNT(*) AS value
+        FROM ratings
+        GROUP BY TRIM(Fed)
+    """,
+}
+
+RDYLGN = "RdYlGn"
+PINK_BLUE = [[0, "#ff8fc4"], [1, "#2b6cff"]]  # low % male = pink, high = blue
+
+MAP_COLORSCALES = {
+    "Mean rating": RDYLGN,
+    "Median rating": RDYLGN,
+    "Top rating": RDYLGN,
+    "Percent male": PINK_BLUE,
+    "Number of players": RDYLGN,
+}
+
+# Fixed (min, max) per metric. None = let Plotly choose from the data.
+MAP_RANGES = {
+    "Mean rating": (None, None),
+    "Median rating": (None, None),
+    "Top rating": (None, None),
+    "Percent male": (0, 100),
+    "Number of players": (None, None),
+}
 
 
 @st.cache_data
@@ -132,6 +268,80 @@ def _run_cached(sql: str, params: tuple, list_key: tuple) -> pd.DataFrame:
 
 def run_query(sql: str, params: tuple = ()) -> pd.DataFrame:
     return _run_cached(sql, params, LIST_KEY)
+
+
+@st.cache_data
+def _run_raw(sql: str, params: tuple = ()) -> pd.DataFrame:
+    """Query the real table directly (the 'ratings' view only holds one year)."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        return pd.read_sql_query(sql, conn, params=params)
+    finally:
+        conn.close()
+
+
+@st.cache_data
+def country_player_count_history(
+    fide_code: str, rtype: str, title_filter, include_inactive: bool
+) -> pd.DataFrame:
+    """Get the distinct player count for one federation in each year."""
+    sql = f"""
+        SELECT CAST(year AS INTEGER) AS year,
+               COUNT(DISTINCT player_id) AS number_of_players
+        FROM {SOURCE_TABLE}
+        WHERE federation = ?
+          AND CAST(rating_type AS TEXT) = ?
+          AND {title_condition(title_filter)}
+          AND {inactive_player_condition(include_inactive)}
+        GROUP BY year
+        ORDER BY year
+    """
+    return _run_raw(sql, (fide_code, rtype))
+
+
+def top10_rating_comparison(
+    rtype: str, title_filter, include_inactive: bool
+) -> pd.DataFrame:
+    """Get each federation's average yearly top-10 rating by sex across all years."""
+    sql = f"""
+        WITH ranked_players AS (
+            SELECT TRIM(federation) AS fed,
+                   CAST(year AS INTEGER) AS year,
+                   sex,
+                   CAST(rating AS INTEGER) AS rating,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY TRIM(federation), CAST(year AS INTEGER), sex
+                       ORDER BY CAST(rating AS INTEGER) DESC, name, player_id
+                   ) AS gender_rank
+            FROM {SOURCE_TABLE}
+            WHERE CAST(rating_type AS TEXT) = ?
+              AND CAST(rating AS INTEGER) > 0
+              AND sex IN ('M', 'F')
+              AND federation IS NOT NULL
+              AND TRIM(federation) <> ''
+              AND {title_condition(title_filter)}
+              AND {inactive_player_condition(include_inactive)}
+        ),
+        yearly_top10 AS (
+            SELECT fed,
+                   year,
+                   AVG(CASE WHEN sex = 'M' AND gender_rank <= 10
+                            THEN rating END) AS men_avg,
+                   AVG(CASE WHEN sex = 'F' AND gender_rank <= 10
+                            THEN rating END) AS women_avg
+            FROM ranked_players
+            GROUP BY fed, year
+        )
+        SELECT fed,
+               ROUND(AVG(men_avg), 1) AS men_avg,
+               ROUND(AVG(women_avg), 1) AS women_avg,
+               COUNT(men_avg) AS men_years,
+               COUNT(women_avg) AS women_years
+        FROM yearly_top10
+        GROUP BY fed
+        HAVING COUNT(men_avg) > 0 AND COUNT(women_avg) > 0
+    """
+    return _run_raw(sql, (rtype,))
 
 
 def country_query(template: str, feds: list[str], extra_filter: str = "") -> pd.DataFrame:
@@ -361,10 +571,7 @@ countries = {
     "ZIM": {"name": "Zimbabwe", "iso": "ZWE"},
 }
 
-BASE_COLOR = "#9ecae1"
-FLAT_SCALE = [[0, BASE_COLOR], [1, BASE_COLOR]]
-
-# GeoJSON shapeName -> FIDE code 
+# GeoJSON shapeName -> FIDE code
 UK_NATIONS = [
     ("England", "ENG"),
     ("Scotland", "SCO"),
@@ -405,7 +612,7 @@ def rewind_geojson(geojson):
 
 @st.cache_data
 def build_figure(values=None, colorscale="YlOrRd", colorbar_title="Value",
-                 show_colorbar=True):
+                 show_colorbar=True, zmin=None, zmax=None):
     """values: {FIDE code: number}. Countries missing from it are drawn gray."""
     values = values or {}
 
@@ -475,6 +682,8 @@ def build_figure(values=None, colorscale="YlOrRd", colorbar_title="Value",
             colorscale=colorscale,
             colorbar=dict(title=colorbar_title),
             showscale=show_colorbar,
+            cmin=zmin,  # None = auto range
+            cmax=zmax,
         ),
         uirevision="keep",
         margin=dict(l=0, r=0, t=0, b=0),
@@ -494,24 +703,119 @@ def handle_map_click():
 # PAGE
 # ---------------------------------------------------------------------------
 
-st.title("Chess Title Players")
+st.title("Chess Titled Players")
+
+# Sidebar selector that only affects the heat map
+map_metric = st.sidebar.selectbox("Map shows", list(MAP_METRICS))
 
 
-# Flat base color for every country that can be clicked; pass real numbers here
-# instead (e.g. {"USA": 123, ...}) to turn the map into a heat map.
-flat_values = {c: 1 for c, i in countries.items() if i["iso"] is not None}
+# ---- Title Filter (sidebar): filters the map and every chart/table ----
+@st.cache_data
+def load_titles() -> list[str]:
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        rows = conn.execute(
+            f"SELECT DISTINCT TRIM(title) FROM {SOURCE_TABLE} "
+            "WHERE title IS NOT NULL AND TRIM(title) <> ''"
+        ).fetchall()
+    finally:
+        conn.close()
+    found = {r[0] for r in rows} - {"WH"}  # WH is not offered as a filter option
+    preferred = [t for t in ("GM", "IM", "FM", "CM") if t in found]
+    return preferred + sorted(found - set(preferred))
+
+
+TITLE_OPTIONS = load_titles()
+
+st.session_state.setdefault("title_all", True)
+for t in TITLE_OPTIONS:
+    st.session_state.setdefault(f"title_{t}", False)
+
+
+def _on_all_change():
+    if st.session_state.title_all:
+        for t in TITLE_OPTIONS:  # checking All clears the individual titles
+            st.session_state[f"title_{t}"] = False
+    else:
+        st.session_state.title_all = True  # All can't be unchecked by itself
+
+
+def _on_title_change():
+    # Any title checked -> All off. No titles checked -> back to All.
+    st.session_state.title_all = not any(
+        st.session_state[f"title_{t}"] for t in TITLE_OPTIONS
+    )
+
+
+with st.sidebar.expander("Title Filter", expanded=True):
+    st.checkbox("All", key="title_all", on_change=_on_all_change)
+    for t in TITLE_OPTIONS:
+        st.checkbox(t, key=f"title_{t}", on_change=_on_title_change)
+
+if st.session_state.title_all:
+    TITLE_FILTER = None  # None = no filtering
+else:
+    TITLE_FILTER = tuple(t for t in TITLE_OPTIONS if st.session_state[f"title_{t}"])
+
+# Include the filters in the cache key so results refresh when they change.
+LIST_KEY = (str(year), str(rating_type), TITLE_FILTER, SHOW_INACTIVE)
+
+map_df = run_query(MAP_METRICS[map_metric])
+map_values = dict(zip(map_df["fed"], map_df["value"]))
+
+zmin, zmax = MAP_RANGES[map_metric]
 
 st.plotly_chart(
     build_figure(
-        flat_values,
-        colorscale=FLAT_SCALE,
-        colorbar_title="Federation",
-        show_colorbar=False,
+        map_values,
+        colorscale=MAP_COLORSCALES[map_metric],
+        colorbar_title=map_metric,
+        zmin=zmin,
+        zmax=zmax,
     ),
     key="country_map",
     on_select=handle_map_click,
     selection_mode="points",
 )
+
+st.header("Men's vs. women's average top 10 ratings by country")
+st.caption(
+    "Each point is a federation. For each year, the top 10 ratings for men "
+    "and women are averaged separately; the chart then averages those yearly "
+    "averages across all available years. Countries with fewer than 10 rated "
+    "women in a year use the available players."
+)
+top10_comparison = top10_rating_comparison(
+    str(rating_type), TITLE_FILTER, SHOW_INACTIVE
+)
+if top10_comparison.empty:
+    st.info("No countries have rated players in both categories for these filters.")
+else:
+    top10_comparison["country"] = top10_comparison["fed"].map(
+        lambda fed: countries.get(fed, {}).get("name", fed)
+    )
+    fig = px.scatter(
+        top10_comparison,
+        x="men_avg",
+        y="women_avg",
+        hover_name="country",
+        hover_data={
+            "fed": True,
+            "men_years": True,
+            "women_years": True,
+            "men_avg": ":.1f",
+            "women_avg": ":.1f",
+        },
+        title=f"{rating_type}: Average top 10 ratings across all years",
+        labels={
+            "men_avg": "Average men's top 10 rating",
+            "women_avg": "Average women's top 10 rating",
+            "fed": "Federation",
+            "men_years": "Years with men's ratings",
+            "women_years": "Years with women's ratings",
+        },
+    )
+    st.plotly_chart(fig, key="top10_gender_rating_comparison")
 
 st.selectbox(
     "Or pick from a list",
@@ -543,11 +847,31 @@ else:
         "n/a" if pd.isna(summary["avg_rating"]) else int(summary["avg_rating"]),
     )
 
+    player_count_history = country_player_count_history(
+        fide_code, str(rating_type), TITLE_FILTER, SHOW_INACTIVE
+    )
+    if not player_count_history.empty:
+        fig = px.line(
+            player_count_history,
+            x="year",
+            y="number_of_players",
+            markers=True,
+            title=f"{countries[fide_code]['name']}: Number of Players Over Time",
+        )
+        fig.update_xaxes(title="Year")
+        fig.update_yaxes(title="Number of Players")
+        st.plotly_chart(fig, key="country_player_count_history")
+
     titles = country_query(COUNTRY_TITLES, feds)
     if not titles.empty:
         st.plotly_chart(
             px.bar(titles, x="title", y="players", color="Sex",
-                   barmode="group", title="Titled players by sex"),
+                   barmode="group", title="Titled players by sex",
+                   color_discrete_map={"F": "#EFA6F5", "M": "#2453EE"},
+                   category_orders={
+                       "Sex": ["F", "M"],
+                       "title": ["CM", "FM", "IM", "GM", "WCM", "WFM", "WIM", "WGM"],
+                   }),
             key="chart_titles",
         )
 
@@ -558,7 +882,7 @@ else:
     with right:
         st.markdown("**Top 10 women**")
         st.dataframe(
-            country_query(COUNTRY_TOP, feds, extra_filter="AND Sex = 'F'"),
+            country_query(COUNTRY_TOP_WOMEN, feds),
             hide_index=True,
         )
 
@@ -566,17 +890,7 @@ else:
 # PLAYER RATING HISTORY
 # ---------------------------------------------------------------------------
 
-HISTORY_START, HISTORY_END = 2016, 2026  # fixed x-axis range for the chart
-
-
-@st.cache_data
-def _run_raw(sql: str, params: tuple = ()) -> pd.DataFrame:
-    """Query the real table directly (the 'ratings' view only holds one year)."""
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        return pd.read_sql_query(sql, conn, params=params)
-    finally:
-        conn.close()
+HISTORY_START, HISTORY_END = 2016, 2026  # fixed x-axis range for the charts
 
 
 def search_players(text: str, rtype: str) -> pd.DataFrame:
@@ -585,7 +899,9 @@ def search_players(text: str, rtype: str) -> pd.DataFrame:
     sql = f"""
         SELECT player_id, name, federation, MAX(year) AS last_year
         FROM {SOURCE_TABLE}
-        WHERE CAST(rating_type AS TEXT) = ? AND {where}
+        WHERE CAST(rating_type AS TEXT) = ?
+          AND {inactive_player_condition(SHOW_INACTIVE)}
+          AND {where}
         GROUP BY player_id
         ORDER BY last_year DESC, name
         LIMIT 25
@@ -593,13 +909,15 @@ def search_players(text: str, rtype: str) -> pd.DataFrame:
     return _run_raw(sql, (rtype, *[f"%{t}%" for t in terms]))
 
 
-def rating_history(player_id, rtype: str) -> pd.DataFrame:
+def rating_history(player_id, rtype: str, title_filter) -> pd.DataFrame:
     sql = f"""
         SELECT CAST(year AS INTEGER) AS year,
                MAX(CAST(rating AS INTEGER)) AS rating
         FROM {SOURCE_TABLE}
         WHERE player_id = ? AND CAST(rating_type AS TEXT) = ?
           AND CAST(rating AS INTEGER) > 0
+          AND {title_condition(title_filter)}
+          AND {inactive_player_condition(SHOW_INACTIVE)}
         GROUP BY year
         ORDER BY year
     """
@@ -643,12 +961,15 @@ else:
             if hasattr(player_id, "item"):  # numpy number -> plain Python number for SQLite
                 player_id = player_id.item()
 
-            history = rating_history(player_id, str(rating_type))
-            if history.empty:
-                st.info("This player has no rated results for this rating type.")
+            player_hist = rating_history(player_id, str(rating_type), TITLE_FILTER)
+            if player_hist.empty:
+                st.info(
+                    "This player has no rated results for this rating type "
+                    "(and the selected titles)."
+                )
             else:
                 fig = px.line(
-                    history, x="year", y="rating", markers=True,
+                    player_hist, x="year", y="rating", markers=True,
                     title=f"{chosen['name']}: {rating_type} rating by year",
                 )
                 fig.update_xaxes(
@@ -662,11 +983,11 @@ else:
 # COUNTRY AVERAGE RATING HISTORY
 # ---------------------------------------------------------------------------
 
-HISTORY_START, HISTORY_END = 2016, 2026  # fixed x-axis range for the chart
-
 
 @st.cache_data
-def country_rating_history(fide_code: str, rtype: str) -> pd.DataFrame:
+def country_rating_history(
+    fide_code: str, rtype: str, title_filter, include_inactive: bool
+) -> pd.DataFrame:
     """Get the average rating for one federation in each year."""
     sql = f"""
         SELECT CAST(year AS INTEGER) AS year,
@@ -676,6 +997,64 @@ def country_rating_history(fide_code: str, rtype: str) -> pd.DataFrame:
         WHERE federation = ?
           AND CAST(rating_type AS TEXT) = ?
           AND CAST(rating AS INTEGER) > 0
+          AND {title_condition(title_filter)}
+          AND {inactive_player_condition(include_inactive)}
+        GROUP BY year
+        ORDER BY year
+    """
+    return _run_raw(sql, (fide_code, rtype))
+
+
+@st.cache_data
+def women_top10_rank_history(
+    fide_code: str, rtype: str, title_filter, include_inactive: bool
+) -> pd.DataFrame:
+    """Get the median overall rank of the top 10 women in each year's list."""
+    sql = f"""
+        WITH ranked_players AS (
+            SELECT CAST(year AS INTEGER) AS year,
+                   player_id,
+                   sex,
+                   CAST(rating AS INTEGER) AS rating,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY year
+                       ORDER BY CAST(rating AS INTEGER) DESC, name, player_id
+                   ) AS overall_rank
+            FROM {SOURCE_TABLE}
+            WHERE federation = ?
+              AND CAST(rating_type AS TEXT) = ?
+              AND CAST(rating AS INTEGER) > 0
+              AND {title_condition(title_filter)}
+              AND {inactive_player_condition(include_inactive)}
+        ),
+        ranked_women AS (
+            SELECT year,
+                   overall_rank,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY year ORDER BY overall_rank
+                   ) AS women_rank
+            FROM ranked_players
+            WHERE sex = 'F'
+        ),
+        top_women AS (
+            SELECT year, overall_rank
+            FROM ranked_women
+            WHERE women_rank <= 10
+        ),
+        median_candidates AS (
+            SELECT year,
+                   overall_rank,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY year ORDER BY overall_rank
+                   ) AS median_position,
+                   COUNT(*) OVER (PARTITION BY year) AS women_count
+            FROM top_women
+        )
+        SELECT year,
+               AVG(overall_rank) AS median_overall_rank,
+               MAX(women_count) AS women_in_top_10
+        FROM median_candidates
+        WHERE median_position IN ((women_count + 1) / 2, (women_count + 2) / 2)
         GROUP BY year
         ORDER BY year
     """
@@ -685,19 +1064,21 @@ def country_rating_history(fide_code: str, rtype: str) -> pd.DataFrame:
 st.divider()
 st.header("Country average rating history")
 
-history = country_rating_history(fide_code, str(rating_type))
+country_hist = country_rating_history(
+    fide_code, str(rating_type), TITLE_FILTER, SHOW_INACTIVE
+)
 
-if history.empty:
-    st.info("No rating history found for this country and rating type.")
+if country_hist.empty:
+    st.info("No rating history found for this country, rating type and title selection.")
 else:
     fig = px.line(
-        history,
+        country_hist,
         x="year",
         y="average_rating",
         markers=True,
         title=f"{countries[fide_code]['name']}: Average {rating_type} Rating Over Time",
         hover_data=["number_of_players"],
-            )
+    )
 
     fig.update_xaxes(
         range=[HISTORY_START - 0.5, HISTORY_END + 0.5],
@@ -708,3 +1089,83 @@ else:
     fig.update_yaxes(title="Average Rating")
 
     st.plotly_chart(fig, key="country_history")
+
+st.divider()
+st.header("Women's top 10 median overall rank history")
+
+women_rank_hist = women_top10_rank_history(
+    fide_code, str(rating_type), TITLE_FILTER, SHOW_INACTIVE
+)
+
+if women_rank_hist.empty:
+    st.info("No women's rating history found for this country and rating type.")
+else:
+    fig = px.line(
+        women_rank_hist,
+        x="year",
+        y="median_overall_rank",
+        markers=True,
+        title=(
+            f"{countries[fide_code]['name']}: Women's Top 10 Median "
+            f"Overall {rating_type} Rank Over Time"
+        ),
+        hover_data=["women_in_top_10"],
+    )
+
+    fig.update_xaxes(
+        range=[HISTORY_START - 0.5, HISTORY_END + 0.5],
+        dtick=1,
+        tickformat="d",
+        title="Year",
+    )
+    fig.update_yaxes(title="Median overall rank (1 = best)", autorange="reversed")
+
+    st.plotly_chart(fig, key="women_top10_rank_history")
+
+
+st.header("Project Information!")
+st.markdown("Created by Jesse Lapides and Addison Kahn")
+st.subheader("Problem Question:")
+st.markdown("""
+- Chess has been seperated by gender for a long time. How has this affected the ratings of men and women in chess?
+- How do chess ratings vary across different countries and federations, and what factors contribute to these variations?
+""")
+st.subheader("Data Sources:")
+st.markdown("""
+- Source: 
+    - [FIDE Database](https://ratings.fide.com/download_lists.phtml)
+- Key Characteristics:
+    - Player ID
+    - Name
+    - Federation
+    - Rating Type (Standard, Rapid, Blitz)
+    - Rating
+    - Year
+    - Title (GM, IM, FM, CM, etc.)
+    - Sex (M/F)
+- Limitations:
+    - The data was extremely large and we had to make the decision to only look at the month of November for each year from 2016 to 2026.
+    - The data also included inactive or retired players which we had to filter out to get an accurate representation of current players.
+    - The data was also initially in a .txt format which we then had to convert to a .csv format to be able to use it in our project.
+- Ethical Considerations:
+    - All of this data was publicly available and does not use any private information about any specific player.
+    - By creating your own account FIDE, you agree to the terms of service which allows FIDE to collect this data.
+""")
+st.subheader("Analysis and Modeling:")
+st.markdown("We decided to use multiple different visualizations to analyze the data. We used a choropleth map, a scatter plot, a line chart, and a bar chart to visualize the data. We also included a table, search, and filter functions.")
+st.markdown("""
+- Choropleth Map: This map shows the average rating of players in each country. The darker the color, the higher the average rating. The map also allows you to click on a country to see more information about that country.
+- Scatter Plot: This chart shows the average top 10 ratings of men vs women in each country. The x-axis shows the average top 10 ratings of men and the y-axis shows the average top 10 ratings of women. 
+- Line Chart: This chart shows the average rating of players in a specific country over time.
+- Bar Chart: This chart shows the number of titled players in a specific country by sex.
+- Table: This table shows the top 10 players in a specific country by rating. It also show the top 10 female players in a specific country by rating and their placement in the overall rankings for the country.
+- Search: This function allows you to search for a specific player by name. 
+- Filter: This function allows you to filter the data by many different options such as:
+    - Rating year
+    - Rating type (Standard, Rapid, Blitz)
+    - Whether or not to include inactive players
+    - What the choropleth map shows (Mean rating, Median rating, Top rating, Percent male, Number of players)
+    - Any titles that should be included in the analysis
+""")
+st.subheader("Results and Key Insights:")
+st.markdown("")

@@ -299,6 +299,51 @@ def country_player_count_history(
     return _run_raw(sql, (fide_code, rtype))
 
 
+def top10_rating_comparison(
+    rtype: str, title_filter, include_inactive: bool
+) -> pd.DataFrame:
+    """Get each federation's average yearly top-10 rating by sex across all years."""
+    sql = f"""
+        WITH ranked_players AS (
+            SELECT TRIM(federation) AS fed,
+                   CAST(year AS INTEGER) AS year,
+                   sex,
+                   CAST(rating AS INTEGER) AS rating,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY TRIM(federation), CAST(year AS INTEGER), sex
+                       ORDER BY CAST(rating AS INTEGER) DESC, name, player_id
+                   ) AS gender_rank
+            FROM {SOURCE_TABLE}
+            WHERE CAST(rating_type AS TEXT) = ?
+              AND CAST(rating AS INTEGER) > 0
+              AND sex IN ('M', 'F')
+              AND federation IS NOT NULL
+              AND TRIM(federation) <> ''
+              AND {title_condition(title_filter)}
+              AND {inactive_player_condition(include_inactive)}
+        ),
+        yearly_top10 AS (
+            SELECT fed,
+                   year,
+                   AVG(CASE WHEN sex = 'M' AND gender_rank <= 10
+                            THEN rating END) AS men_avg,
+                   AVG(CASE WHEN sex = 'F' AND gender_rank <= 10
+                            THEN rating END) AS women_avg
+            FROM ranked_players
+            GROUP BY fed, year
+        )
+        SELECT fed,
+               ROUND(AVG(men_avg), 1) AS men_avg,
+               ROUND(AVG(women_avg), 1) AS women_avg,
+               COUNT(men_avg) AS men_years,
+               COUNT(women_avg) AS women_years
+        FROM yearly_top10
+        GROUP BY fed
+        HAVING COUNT(men_avg) > 0 AND COUNT(women_avg) > 0
+    """
+    return _run_raw(sql, (rtype,))
+
+
 def country_query(template: str, feds: list[str], extra_filter: str = "") -> pd.DataFrame:
     placeholders = ",".join("?" for _ in feds)
     sql = template.replace("FED_FILTER", f"Fed IN ({placeholders})")
@@ -732,6 +777,45 @@ st.plotly_chart(
     on_select=handle_map_click,
     selection_mode="points",
 )
+
+st.header("Men's vs. women's average top 10 ratings by country")
+st.caption(
+    "Each point is a federation. For each year, the top 10 ratings for men "
+    "and women are averaged separately; the chart then averages those yearly "
+    "averages across all available years. Countries with fewer than 10 rated "
+    "women in a year use the available players."
+)
+top10_comparison = top10_rating_comparison(
+    str(rating_type), TITLE_FILTER, SHOW_INACTIVE
+)
+if top10_comparison.empty:
+    st.info("No countries have rated players in both categories for these filters.")
+else:
+    top10_comparison["country"] = top10_comparison["fed"].map(
+        lambda fed: countries.get(fed, {}).get("name", fed)
+    )
+    fig = px.scatter(
+        top10_comparison,
+        x="men_avg",
+        y="women_avg",
+        hover_name="country",
+        hover_data={
+            "fed": True,
+            "men_years": True,
+            "women_years": True,
+            "men_avg": ":.1f",
+            "women_avg": ":.1f",
+        },
+        title=f"{rating_type}: Average top 10 ratings across all years",
+        labels={
+            "men_avg": "Average men's top 10 rating",
+            "women_avg": "Average women's top 10 rating",
+            "fed": "Federation",
+            "men_years": "Years with men's ratings",
+            "women_years": "Years with women's ratings",
+        },
+    )
+    st.plotly_chart(fig, key="top10_gender_rating_comparison")
 
 st.selectbox(
     "Or pick from a list",

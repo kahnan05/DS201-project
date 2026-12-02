@@ -1240,6 +1240,7 @@ st.markdown("""
 - In our scatter plot graph, we have the line y = x set as the expected relationship between men's and women's ratings. In every year and rating type, almost all countries fall below that line. 
 - One outlier we noticed was that China had a markedly closer average top 10 rating between men and women than other countries that have a statistically significant amount of data. 
 - Every major country shows a nearly static percentage of male vs female players over the years.
-We can conclude that the gender gap in the chess community is a legitimate phenomenon, and it has not been closing over the ten years of data we analyzed.
+
+**We can conclude that the gender gap in the chess community is a legitimate phenomenon, and it has not been closing over the ten years of data we analyzed.**
 """)
 

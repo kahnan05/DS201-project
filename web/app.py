@@ -1217,7 +1217,9 @@ st.markdown("""
 """)
 st.subheader("Results and Key Insights:")
 st.markdown("""
+- While analyzing our data, we noticed just how important it was to remove inactive or retired players from our data. If we included inactive players, the number of players overtime becomes a monotonous graph because players are not removed from the database when they retire or become inactive. This is why we included the option to filter out inactive players in our analysis. This would obscure the effects of Covid19 for example.
 - One key result we noticed was just how much higher the average ratings of men are compared to women. For example, in the US for all of the years and rating types we looked at, the highest rated woman was always rated lower than at least 50 men.
 - Another key result we noticed was how much the Covid-19 pandemic affected the ratings. The ratings of players were really changed in the rapid and blitz time controls likely because of being able to play those online on Chess.com or any other platform. The ratings of players in the standard time control were not affected as much because that time control was not able to be played online.
 - In our scatter plot graph, we have the line y = x set as the expected relationship between men's and women's ratings but in every year and rating type, almost all countries fall below that line.
 """)
+
